@@ -125,8 +125,11 @@ while :; do
       my $sample_s = (($ENV{SAMPLE_MS} || 5000) / 1000);
       my $hold_s = $ENV{HOLD_SEC} || 6;
       my $display_bias_w = defined $ENV{DISPLAY_BIAS_W} ? $ENV{DISPLAY_BIAS_W} : 2.5;
-      my $spread_theta = defined $ENV{THERMAL_SPREAD_C_PER_W} ? $ENV{THERMAL_SPREAD_C_PER_W} : 0.85;
       my $clamshell_factor = defined $ENV{CLAMSHELL_FACTOR} ? $ENV{CLAMSHELL_FACTOR} : 1.08;
+      my $ambient_c = defined $ENV{AMBIENT_C} ? $ENV{AMBIENT_C} : 23;
+      my $idle_offset_c = defined $ENV{IDLE_OFFSET_C} ? $ENV{IDLE_OFFSET_C} : 9;
+      my $cpu_theta = defined $ENV{CPU_THETA_C_PER_W} ? $ENV{CPU_THETA_C_PER_W} : 1.55;
+      my $gpu_theta = defined $ENV{GPU_THETA_C_PER_W} ? $ENV{GPU_THETA_C_PER_W} : 1.35;
 
       print "\e[1;97mCPU WALL\e[0m  sample ${sample_s}s  hold ${hold_s}s\n";
       print "\e[38;5;240m$rule\e[0m\n\n";
@@ -192,11 +195,18 @@ while :; do
         ? ($gpu_power_w + $display_component_w)
         : (defined $gpu_used ? ((0.04 * $gpu_used) + $display_component_w) : undef);
 
-      my $gradient_c = (defined $cpu_hot_w && defined $gpu_zone_w)
-        ? abs($cpu_hot_w - $gpu_zone_w) * $spread_theta * pressure_factor($thermal_state) * $clamshell_factor
+      my $thermal_mult = pressure_factor($thermal_state) * $clamshell_factor;
+      my $cpu_abs_c = defined $cpu_hot_w
+        ? ($ambient_c + $idle_offset_c + ($cpu_hot_w * $cpu_theta * $thermal_mult))
+        : undef;
+      my $gpu_abs_c = defined $gpu_zone_w
+        ? ($ambient_c + $idle_offset_c + ($gpu_zone_w * $gpu_theta * $thermal_mult))
+        : undef;
+      my $gradient_c = (defined $cpu_abs_c && defined $gpu_abs_c)
+        ? abs($cpu_abs_c - $gpu_abs_c)
         : undef;
       my $gradient_side = !defined $gradient_c         ? "insufficient data"
-                        : $cpu_hot_w >= $gpu_zone_w   ? "CPU side hotter"
+                        : $cpu_abs_c >= $gpu_abs_c   ? "CPU side hotter"
                         :                               "GPU/display side hotter";
       my $basis = (defined $cpu_power_w && defined $gpu_power_w) ? "power-based estimate" : "util fallback";
       my $state = defined $thermal_state ? $thermal_state : "n/a";
@@ -205,6 +215,7 @@ while :; do
       print "\e[1;97mTHERMAL ESTIMATE\e[0m\n";
       print "\e[38;5;240m$rule\e[0m\n\n";
       printf "  pressure      \e[38;5;%sm%s\e[0m\n", $state_color, $state;
+      printf "  ambient est   %6.2f C\n", $ambient_c;
       printf "  cpu hotspot   %6.2f W  %s\n", $cpu_hot_w, $cpu_hot_name if defined $cpu_hot_w;
       if (defined $gpu_zone_w) {
         if (defined $gpu_power_w) {
@@ -213,9 +224,13 @@ while :; do
           printf "  gpu zone      %6.2f W  util fallback + display %.2f\n", $gpu_zone_w, $display_component_w;
         }
       }
+      printf "  cpu abs est   %6.2f C\n", $cpu_abs_c if defined $cpu_abs_c;
+      printf "  gpu abs est   %6.2f C\n", $gpu_abs_c if defined $gpu_abs_c;
       printf "  est gradient  %6.2f C  %s\n", $gradient_c, $gradient_side if defined $gradient_c;
       printf "  basis         %s\n", $basis;
-      print  "  note          estimate only, not a sensor temperature\n";
+      printf "  model         idle %.1fC + zone_w * theta * pressure * clamshell\n", $idle_offset_c;
+      printf "  theta         cpu %.2fC/W  gpu %.2fC/W\n", $cpu_theta, $gpu_theta;
+      print  "  note          estimated absolute temps, not sensor readings\n";
     '
   )"
 
